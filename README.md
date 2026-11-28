@@ -1,3 +1,27 @@
+# FLauncher — NAS slideshow fork
+
+A personal fork of [FLauncher](https://gitlab.com/flauncher/flauncher) 0.18.0 (GPL-3.0) for a 1 GB-RAM Android 9 TV
+(MediaTek MT5862). Upstream's README follows below.
+
+Changes in this fork:
+- **No Firebase**: analytics, Crashlytics and Remote Config removed (upstream enables them by default). As a result
+  the Unsplash wallpaper source is off. The INTERNET permission is declared directly (Firebase used to add it).
+- **Slideshow wallpaper from a home server**: if `<app documents>/slideshow.json` exists, e.g.
+  `{"url": "https://host/<path>", "list": "/api/list?album=screensaver", "interval": 30}`, the background shows a
+  random photo from that server every `interval` seconds, only while the launcher is in the foreground. The list
+  reply may be `{"keys": [...]}` or `{"items": [{"id": ...}]}`; photos come from `<url>/img/<id>?size=xl`, an optional
+  caption (date taken, place) from `<url>/api/info?id=<id>`. The file is placed with root/adb; there is no settings UI.
+- Wallpaper shows the whole photo over a blurred copy; image cache capped at 24 MiB; old photos evicted.
+- Rows sit at the bottom of the screen; a category with an empty name has no title; the launcher doesn't list itself.
+- Newly installed apps are appended to the first category automatically.
+- `allowBackup=false` (the slideshow URL can be secret).
+- Tests under `test/` still reference Firebase and are not maintained in this fork.
+
+Build: Flutter **3.7.5**, JDK 17: `flutter build apk --release --target-platform android-arm`. Release signing reads
+`android/key.properties` (not in git); CI (`.github/workflows/build.yml`) creates it from repository secrets.
+
+---
+
 # FLauncher
 FLauncher is an open-source alternative launcher for Android TV, built with [Flutter](https://flutter.dev).
 

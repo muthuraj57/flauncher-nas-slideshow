@@ -39,6 +39,8 @@ class CategoryRow extends StatelessWidget {
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // local build: a category with an empty name shows no title (single bottom row on the Avion TV)
+          if (category.name.trim().isNotEmpty)
           Padding(
             padding: EdgeInsets.only(left: 16, bottom: 8),
             child: Text(category.name,

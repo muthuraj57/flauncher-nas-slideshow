@@ -47,3 +47,10 @@ app.*.map.json
 
 android/app/google-services.json
 coverage/
+
+# local build: signing material never goes into git (CI gets it from GitHub secrets)
+android/key.properties
+*.jks
+*.keystore
+build/
+android/local.properties

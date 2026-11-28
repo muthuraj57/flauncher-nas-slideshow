@@ -46,8 +46,6 @@ secretProperties.setProperty("signing_key_alias", "${System.getenv('SIGNING_KEY_
 
 apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
-apply plugin: 'com.google.gms.google-services'
-apply plugin: 'com.google.firebase.crashlytics'
 apply from: "$flutterRoot/packages/flutter_tools/gradle/flutter.gradle"
 
 android {
@@ -68,10 +66,12 @@ android {
     signingConfigs {
         debug {}
         release {
-            storeFile file("upload-keystore.jks")
-            storePassword "${secretProperties['signing_keystore_password']}"
-            keyAlias "${secretProperties['signing_key_alias']}"
-            keyPassword "${secretProperties['signing_key_password']}"
+            def kp = new Properties()
+            kp.load(new FileInputStream(rootProject.file("key.properties")))
+            storeFile file(kp['storeFile'])
+            storePassword kp['storePassword']
+            keyAlias kp['keyAlias']
+            keyPassword kp['keyPassword']
         }
     }
 

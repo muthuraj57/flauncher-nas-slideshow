@@ -55,7 +55,12 @@ class AppsService extends ChangeNotifier {
       switch (event["action"]) {
         case "PACKAGE_ADDED":
         case "PACKAGE_CHANGED":
-          await _database.persistApps([_buildAppCompanion(event["activitiyInfo"])]);
+          final known = (await _database.listApplications()).map((a) => a.packageName).toSet();
+          final info = _buildAppCompanion(event["activitiyInfo"]);
+          await _database.persistApps([info]);
+          if (!known.contains(info.packageName.value)) {
+            await _addToEndOfFirstCategory([info.packageName.value]);
+          }
           break;
         case "PACKAGES_AVAILABLE":
           await _database.persistApps((event["activitiesInfo"] as List<dynamic>).map(_buildAppCompanion).toList());
@@ -125,6 +130,7 @@ class AppsService extends ChangeNotifier {
           .map((app) => app.packageName)
           .toList();
 
+      final knownBefore = (await _database.listApplications()).map((a) => a.packageName).toSet();
       final List<String> uninstalledApplications = [];
       await Future.forEach(appsRemovedFromSystem, (String packageName) async {
         if (!(await _fLauncherChannel.applicationExists(packageName))) {
@@ -134,12 +140,36 @@ class AppsService extends ChangeNotifier {
 
       await _database.persistApps(appsFromSystem);
       await _database.deleteApps(uninstalledApplications);
+      // local build: apps installed while the launcher wasn't running also go to the end of the home row
+      if (knownBefore.isNotEmpty) {
+        await _addToEndOfFirstCategory(appsFromSystem
+            .map((a) => a.packageName.value)
+            .where((p) => !knownBefore.contains(p))
+            .toList());
+      }
 
       _categoriesWithApps = await _database.listCategoriesWithVisibleApps();
       _applications = await _database.listApplications();
     });
     if (shouldNotifyListeners) {
       notifyListeners();
+    }
+  }
+
+  /// Local build (Avion TV): a newly installed app is appended to the first category (the single home row), so it
+  /// can be opened from the home screen. Only NEW installs: an app removed from the row by hand stays removed.
+  Future<void> _addToEndOfFirstCategory(List<String> packageNames) async {
+    if (packageNames.isEmpty) return;
+    final categories = await _database.listCategoriesWithVisibleApps();
+    if (categories.isEmpty) return;
+    final category = categories.first.category;
+    for (final packageName in packageNames) {
+      if (packageName == "me.efesser.flauncher") continue;
+      if (categories.any((c) => c.applications.any((a) => a.packageName == packageName))) continue;
+      final index = await _database.nextAppCategoryOrder(category.id) ?? 0;
+      await _database.insertAppsCategories([
+        AppsCategoriesCompanion.insert(categoryId: category.id, appPackageName: packageName, order: index)
+      ]);
     }
   }
 

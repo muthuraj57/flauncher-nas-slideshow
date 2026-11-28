@@ -39,14 +39,37 @@ class FLauncher extends StatelessWidget {
             Consumer<WallpaperService>(
               builder: (_, wallpaper, __) => _wallpaper(context, wallpaper.wallpaperBytes, wallpaper.gradient.gradient),
             ),
+            // local build: photo caption (date + time, place) bottom right, just above the app row
+            Consumer<WallpaperService>(
+              builder: (_, wallpaper, __) => Positioned(
+                right: 40,
+                bottom: 150,
+                // Material: outside the Scaffold, Text would get Flutter's "no style" yellow underline
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: _caption(wallpaper.captionDate, wallpaper.captionPlace),
+                ),
+              ),
+            ),
             Scaffold(
               backgroundColor: Colors.transparent,
               appBar: _appBar(context),
               body: Padding(
                 padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
                 child: Consumer<AppsService>(
+                  // local build: categories sit at the BOTTOM of the screen (photo wallpaper stays visible)
                   builder: (context, appsService, _) => appsService.initialized
-                      ? SingleChildScrollView(child: _categories(appsService.categoriesWithApps))
+                      ? LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [_categories(appsService.categoriesWithApps), SizedBox(height: 16)],
+                              ),
+                            ),
+                          ),
+                        )
                       : _emptyState(context),
                 ),
               ),
@@ -56,6 +79,7 @@ class FLauncher extends StatelessWidget {
       );
 
   Widget _categories(List<CategoryWithApps> categoriesWithApps) => Column(
+        mainAxisSize: MainAxisSize.min,
         children: categoriesWithApps.map((categoryWithApps) {
           switch (categoryWithApps.category.type) {
             case CategoryType.row:
@@ -110,13 +134,51 @@ class FLauncher extends StatelessWidget {
         ],
       );
 
+  // local build: the whole photo (contain) over a blurred, darkened copy of itself (cover). The blur is cheap: the
+  // copy is decoded at 48 px wide and scaled up (no blur shader for the weak TV GPU).
+  static const _captionShadows = [
+    Shadow(color: Colors.black, offset: Offset(0, 1), blurRadius: 4),
+    Shadow(color: Colors.black54, blurRadius: 12),
+  ];
+
+  Widget _captionLine(String text, IconData icon) => Padding(
+        padding: EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(text,
+                style: TextStyle(color: Colors.white, fontSize: 20, letterSpacing: 0.4, shadows: _captionShadows)),
+            SizedBox(width: 10),
+            Icon(icon, color: Colors.white, size: 22, shadows: _captionShadows),
+          ],
+        ),
+      );
+
+  Widget _caption(String? date, String? place) => AnimatedOpacity(
+        opacity: (date != null || place != null) ? 1 : 0,
+        duration: Duration(milliseconds: 500),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (date != null) _captionLine(date, Icons.calendar_today),
+            if (place != null) _captionLine(place, Icons.place),
+          ],
+        ),
+      );
+
   Widget _wallpaper(BuildContext context, Uint8List? wallpaperImage, Gradient gradient) => wallpaperImage != null
-      ? Image.memory(
-          wallpaperImage,
+      ? RepaintBoundary(
           key: Key("background"),
-          fit: BoxFit.cover,
-          height: window.physicalSize.height,
-          width: window.physicalSize.width,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.memory(wallpaperImage,
+                  gaplessPlayback: true, cacheWidth: 48, fit: BoxFit.cover, filterQuality: FilterQuality.medium),
+              Container(color: Colors.black.withOpacity(0.35)),
+              Image.memory(wallpaperImage, gaplessPlayback: true, cacheWidth: 1280, fit: BoxFit.contain),
+            ],
+          ),
         )
       : Container(key: Key("background"), decoration: BoxDecoration(gradient: gradient));
 
