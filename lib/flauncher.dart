@@ -37,7 +37,21 @@ class FLauncher extends StatelessWidget {
         child: Stack(
           children: [
             Consumer<WallpaperService>(
-              builder: (_, wallpaper, __) => _wallpaper(context, wallpaper.wallpaperBytes, wallpaper.gradient.gradient),
+              // first frames (wallpaper not read yet) and "slideshow, nothing cached yet": black + small
+              // spinner where the native boot splash draws its ring (people must see the TV is starting)
+              builder: (_, wallpaper, __) =>
+                  !wallpaper.ready || (wallpaper.wallpaperBytes == null && wallpaper.waitingForSlideshow)
+                      ? Container(
+                          key: Key("background"),
+                          color: Colors.black,
+                          alignment: Alignment.center,
+                          child: SizedBox(
+                            width: 36,
+                            height: 36,
+                            child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white70),
+                          ),
+                        )
+                      : _wallpaper(context, wallpaper.wallpaperBytes, wallpaper.gradient.gradient),
             ),
             // local build: photo caption (date + time, place) bottom right, just above the app row
             Consumer<WallpaperService>(

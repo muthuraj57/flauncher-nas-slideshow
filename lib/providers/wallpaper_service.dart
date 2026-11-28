@@ -42,6 +42,16 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
 
   Uint8List? get wallpaperBytes => _wallpaper;
 
+  // Local build: false until the saved wallpaper / cached slideshow photo has been read, so the first frames
+  // are black instead of a flash of the blue default gradient.
+  bool _ready = false;
+
+  bool get ready => _ready;
+
+  // True while a slideshow is configured but no photo is known yet (first start, nothing cached): the
+  // launcher then shows a black background with a small spinner instead of the gradient.
+  bool get waitingForSlideshow => _slideshowUrl != null && _wallpaper == null && !_slideshowGaveUp;
+
   // Caption for the slideshow photo (local build): date + time taken and place, from <url>/api/info?id=<key>
   // (Family Slideshow / Fam Ties services). Null when unknown or the server has no /api/info.
   String? captionDate;
@@ -62,11 +72,24 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _init() async {
     final directory = await getApplicationDocumentsDirectory();
     _wallpaperFile = File("${directory.path}/wallpaper");
-    if (await _wallpaperFile.exists()) {
-      _wallpaper = await _wallpaperFile.readAsBytes();
-      notifyListeners();
+    _cacheFile = File("${directory.path}/slideshow-last.jpg");
+    _cacheInfoFile = File("${directory.path}/slideshow-last.json");
+    try {
+      if (await _wallpaperFile.exists()) {
+        _wallpaper = await _wallpaperFile.readAsBytes();
+      }
+      if (_readSlideshowConfig(directory)) {
+        await _loadCachedSlide();
+      }
+    } catch (e) {
+      debugPrint("wallpaper init: $e");
     }
-    await _initSlideshow(directory);
+    _ready = true;
+    notifyListeners();
+    if (_slideshowUrl != null) {
+      WidgetsBinding.instance.addObserver(this);
+      _startSlideshow();
+    }
   }
 
   // ---- NAS slideshow wallpaper (local addition for the Avion TV) ----
@@ -84,24 +107,67 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
   int _slideshowIndex = 0;
   DateTime _slideshowListTime = DateTime.fromMillisecondsSinceEpoch(0);
   bool _slideshowBusy = false;
+  // Boot: Wi-Fi/NAS usually come up 20-40 s after the launcher. Until the first photo arrives, retry every
+  // 5 s instead of waiting a whole interval; after 2 minutes without any photo, fall back to the gradient.
+  Timer? _retryTimer;
+  final DateTime _startTime = DateTime.now();
+  bool _gotSlide = false;
+  bool _slideshowGaveUp = false;
+  // Last slideshow photo, kept so a restart shows it at once (offline too). Written at most every 10
+  // minutes (eMMC wear: one 300 KB write per 30 s photo would be ~0.9 GB/day).
+  late final File _cacheFile;
+  late final File _cacheInfoFile;
+  DateTime _cacheTime = DateTime.fromMillisecondsSinceEpoch(0);
   final HttpClient _http = HttpClient()..connectionTimeout = Duration(seconds: 10);
 
-  Future<void> _initSlideshow(Directory directory) async {
+  bool _readSlideshowConfig(Directory directory) {
     final config = File("${directory.path}/slideshow.json");
-    if (!await config.exists()) return;
+    if (!config.existsSync()) return false;
     try {
-      final json = jsonDecode(await config.readAsString()) as Map<String, dynamic>;
+      final json = jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
       final url = (json["url"] as String?)?.trim();
-      if (url == null || url.isEmpty) return;
+      if (url == null || url.isEmpty) return false;
       _slideshowUrl = url.endsWith("/") ? url.substring(0, url.length - 1) : url;
       _slideshowInterval = max(10, (json["interval"] as num?)?.toInt() ?? 30);
       _slideshowList = (json["list"] as String?) ?? "/api/list";
+      return true;
     } catch (e) {
       debugPrint("slideshow.json unreadable: $e");
-      return;
+      _slideshowUrl = null;
+      return false;
     }
-    WidgetsBinding.instance.addObserver(this);
-    _startSlideshow();
+  }
+
+  Future<void> _loadCachedSlide() async {
+    try {
+      if (!await _cacheFile.exists()) return;
+      final bytes = await _cacheFile.readAsBytes();
+      if (bytes.isEmpty) return;
+      _wallpaper = bytes;
+      if (await _cacheInfoFile.exists()) {
+        final info = jsonDecode(await _cacheInfoFile.readAsString()) as Map<String, dynamic>;
+        captionDate = info["date"] as String?;
+        captionPlace = info["place"] as String?;
+      }
+    } catch (e) {
+      debugPrint("slideshow cache unreadable: $e"); // fine: wait for the server
+    }
+  }
+
+  Future<void> _saveCachedSlide(Uint8List bytes) async {
+    if (DateTime.now().difference(_cacheTime) < Duration(minutes: 10)) return;
+    _cacheTime = DateTime.now();
+    try {
+      // write + rename: a power cut mid-write must not leave a half picture as the boot wallpaper
+      final tmp = File("${_cacheFile.path}.tmp");
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(_cacheFile.path);
+      final infoTmp = File("${_cacheInfoFile.path}.tmp");
+      await infoTmp.writeAsString(jsonEncode({"date": captionDate, "place": captionPlace}), flush: true);
+      await infoTmp.rename(_cacheInfoFile.path);
+    } catch (e) {
+      debugPrint("slideshow cache write: $e");
+    }
   }
 
   @override
@@ -112,6 +178,8 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       _slideshowTimer?.cancel();
       _slideshowTimer = null;
+      _retryTimer?.cancel();
+      _retryTimer = null;
     }
   }
 
@@ -138,6 +206,8 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _nextSlide() async {
     if (_slideshowBusy) return;
     _slideshowBusy = true;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     try {
       if (_slideshowKeys.isEmpty || DateTime.now().difference(_slideshowListTime) > Duration(hours: 6)) {
         final body = await _get(_slideshowList);
@@ -160,7 +230,8 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
       final bytes = await _get("/img/$key?size=xl");
       if (bytes != null && bytes.isNotEmpty) {
         final old = _wallpaper;
-        if (old != null) {           // drop the previous photo's decoded images now (both sizes used by flauncher.dart)
+        if (old != null) {
+          // drop the previous photo's decoded images now (both sizes used by flauncher.dart)
           ResizeImage(MemoryImage(old), width: 1280).evict();
           ResizeImage(MemoryImage(old), width: 48).evict();
         }
@@ -168,13 +239,29 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
         captionDate = null;
         captionPlace = null;
         if (_infoSupported) await _loadCaption(key);
+        _gotSlide = true;
+        _slideshowGaveUp = false;
         notifyListeners();
+        await _saveCachedSlide(bytes);
       }
     } catch (e) {
       debugPrint("slideshow: $e"); // NAS/Wi-Fi down: keep the current picture, retry next tick
     } finally {
       _slideshowBusy = false;
+      _scheduleBootRetry();
     }
+  }
+
+  void _scheduleBootRetry() {
+    if (_gotSlide || _slideshowTimer == null) return; // got a photo, or launcher in the background
+    if (DateTime.now().difference(_startTime) > Duration(minutes: 2)) {
+      if (_wallpaper == null && !_slideshowGaveUp) {
+        _slideshowGaveUp = true; // no cache, no server: show the gradient, keep trying every interval
+        notifyListeners();
+      }
+      return;
+    }
+    _retryTimer = Timer(Duration(seconds: 5), _nextSlide);
   }
 
   static const _months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -195,13 +282,14 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
       final p = (info["p"] as String?)?.trim() ?? "";
       captionPlace = p.isEmpty ? null : p;
     } catch (e) {
-      debugPrint("slideshow caption: $e");     // photo without caption is fine
+      debugPrint("slideshow caption: $e"); // photo without caption is fine
     }
   }
 
   @override
   void dispose() {
     _slideshowTimer?.cancel();
+    _retryTimer?.cancel();
     if (_slideshowUrl != null) WidgetsBinding.instance.removeObserver(this);
     _http.close(force: true);
     super.dispose();
@@ -216,7 +304,7 @@ class WallpaperService extends ChangeNotifier with WidgetsBindingObserver {
       final bytes = await pickedFile.readAsBytes();
       await _wallpaperFile.writeAsBytes(bytes);
       _wallpaper = bytes;
-      captionDate = captionPlace = null;     // a picked picture has no slideshow caption
+      captionDate = captionPlace = null; // a picked picture has no slideshow caption
       await _settingsService.setUnsplashAuthor(null);
       notifyListeners();
     }
